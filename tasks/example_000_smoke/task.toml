@@ -1,4 +1,14 @@
-# Format demo. Not a science task. See docs/adr/0002-task-format.md.
+# Harbor task package, schema 1.4. See docs/adr/0004-harbor-task-package.md.
+schema_version = "1.4"
+artifacts = ["/task/output"]
+
+[task]
+name = "qcbench/example_000_smoke"
+description = "Harness smoke task. Not a science task."
+authors = [{ name = "m0_scaffold" }]
+keywords = ["harness", "smoke"]
+
+[metadata]
 id = "example_000_smoke"
 family = "example"
 difficulty = "demo"
@@ -6,6 +16,21 @@ spec_reference = "spec/TASKS.md#task-families"
 author = "m0_scaffold"
 status = "draft"
 
-[timeouts]
+[metadata.timeouts]
 solve_sec = 60
 test_sec = 60
+
+[verifier]
+timeout_sec = 60.0
+environment_mode = "separate"
+
+[verifier.environment]
+network_mode = "no-network"
+workdir = "/task"
+
+[agent]
+timeout_sec = 60.0
+
+[environment]
+build_timeout_sec = 600.0
+workdir = "/task"

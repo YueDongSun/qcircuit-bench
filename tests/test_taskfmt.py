@@ -1,16 +1,26 @@
 """Tests for task ids, scaffolding, and the validate gate."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from qcbench.taskfmt.harbor import (
+    PYTEST_SPEC,
+    TaskTomlInput,
+    agent_dockerfile,
+    task_toml,
+    verifier_dockerfile,
+    verifier_script,
+)
 from qcbench.taskfmt.ids import TASK_ID_RE
-from qcbench.taskfmt.scaffold import dockerfile_text, scaffold_task
+from qcbench.taskfmt.scaffold import SOLVE_SEC, TEST_SEC, dockerfile_text, scaffold_task
 from qcbench.taskfmt.validate import (
     TaskFormatError,
     heading_slug,
     repo_root_from,
+    run_verifier,
     validate_task,
     validate_tasks,
 )
@@ -49,9 +59,49 @@ def test_heading_slugs_match_the_skeleton() -> None:
     )
 
 
-def test_smoke_dockerfile_matches_scaffold() -> None:
-    dockerfile = ROOT / "tasks" / "example_000_smoke" / "environment" / "Dockerfile"
-    assert dockerfile.read_text(encoding="utf-8") == dockerfile_text()
+def test_smoke_package_matches_harbor_templates() -> None:
+    task = ROOT / "tasks" / "example_000_smoke"
+    assert (task / "environment" / "Dockerfile").read_text(encoding="utf-8") == dockerfile_text()
+    assert dockerfile_text() == agent_dockerfile()
+    assert (task / "tests" / "Dockerfile").read_text(encoding="utf-8") == verifier_dockerfile()
+    assert (task / "tests" / "test.sh").read_text(encoding="utf-8") == verifier_script()
+    assert (task / "task.toml").read_text(encoding="utf-8") == task_toml(
+        TaskTomlInput(
+            task_id="example_000_smoke",
+            family="example",
+            difficulty="demo",
+            spec_reference="spec/TASKS.md#task-families",
+            author="m0_scaffold",
+            status="draft",
+            description="Harness smoke task. Not a science task.",
+            keywords=("harness", "smoke"),
+            solve_sec=SOLVE_SEC,
+            test_sec=TEST_SEC,
+        )
+    )
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'"{PYTEST_SPEC}"' in project
+    assert "tests/test.sh" not in (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_smoke_reward_tracks_the_sentinel(tmp_path: Path) -> None:
+    task_dir = tmp_path / "example_000_smoke"
+    shutil.copytree(ROOT / "tasks" / "example_000_smoke", task_dir)
+    assert run_verifier(task_dir, timeout=TEST_SEC) == "0"
+    subprocess.run(["bash", "solution/solve.sh"], cwd=task_dir, check=True)
+    assert run_verifier(task_dir, timeout=TEST_SEC) == "1"
+
+
+def test_missing_output_artifact_fails(tmp_path: Path) -> None:
+    task_dir = tmp_path / "example_000_smoke"
+    shutil.copytree(ROOT / "tasks" / "example_000_smoke", task_dir)
+    toml = task_dir / "task.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace('artifacts = ["/task/output"]\n', ""),
+        encoding="utf-8",
+    )
+    with pytest.raises(TaskFormatError, match="artifact"):
+        validate_task(task_dir, repo_root=ROOT)
 
 
 def test_validate_smoke_task() -> None:

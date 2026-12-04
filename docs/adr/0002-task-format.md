@@ -4,7 +4,8 @@ Date: 2026-11-12
 
 ## Status
 
-Accepted
+Accepted. [ADR 0004](0004-harbor-task-package.md) adds the Harbor package files
+on top of this layout.
 
 ## Context
 
