@@ -1,29 +1,32 @@
 """Scaffold a draft task directory.
 
 The generated verifier checks a sentinel file. That sentinel is a format
-placeholder, not a physical result. See ``docs/adr/0002-task-format.md``.
-Timeouts written into ``task.toml`` are seconds.
+placeholder, not a physical result. See ``docs/adr/0002-task-format.md`` and
+``docs/adr/0004-harbor-task-package.md``. Timeouts written into ``task.toml``
+are seconds.
 """
 
 import stat
 from pathlib import Path
 
+from qcbench.taskfmt.harbor import (
+    TaskTomlInput,
+    agent_dockerfile,
+    task_toml,
+    verifier_dockerfile,
+    verifier_script,
+)
 from qcbench.taskfmt.ids import TASK_ID_RE
 from qcbench.taskfmt.validate import TaskFormatError
 
-# Index digest for python:3.12.12-slim-bookworm, read from Docker Hub on 2026-11-12.
-BASE_IMAGE = (
-    "python:3.12.12-slim-bookworm"
-    "@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
-)
-
 SOLVE_SEC = 60
 TEST_SEC = 60
+_SPEC_REFERENCE = "spec/TASKS.md#task-families"
 
 
 def dockerfile_text() -> str:
-    """Return the pinned format-demo Dockerfile."""
-    return f"FROM {BASE_IMAGE}\n\nWORKDIR /task\n"
+    """Return the pinned agent Dockerfile. See docs/adr/0004-harbor-task-package.md."""
+    return agent_dockerfile()
 
 
 def scaffold_task(task_id: str, *, tasks_root: Path) -> Path:
@@ -42,7 +45,20 @@ def scaffold_task(task_id: str, *, tasks_root: Path) -> Path:
     (destination / "solution").mkdir()
     (destination / "tests").mkdir()
     (destination / "task.toml").write_text(
-        _task_toml(task_id, family),
+        task_toml(
+            TaskTomlInput(
+                task_id=task_id,
+                family=family,
+                difficulty="unspecified",
+                spec_reference=_SPEC_REFERENCE,
+                author="scaffold",
+                status="draft",
+                description="Format scaffold. Not a science task.",
+                keywords=("scaffold",),
+                solve_sec=SOLVE_SEC,
+                test_sec=TEST_SEC,
+            )
+        ),
         encoding="utf-8",
     )
     (destination / "instruction.md").write_text(
@@ -53,30 +69,21 @@ def scaffold_task(task_id: str, *, tasks_root: Path) -> Path:
         dockerfile_text(),
         encoding="utf-8",
     )
+    (destination / "tests" / "Dockerfile").write_text(
+        verifier_dockerfile(),
+        encoding="utf-8",
+    )
     solve = destination / "solution" / "solve.sh"
     solve.write_text(_solve(task_id), encoding="utf-8")
     solve.chmod(solve.stat().st_mode | stat.S_IEXEC)
+    script = destination / "tests" / "test.sh"
+    script.write_text(verifier_script(), encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
     (destination / "tests" / "test_outputs.py").write_text(
         _test_outputs(task_id),
         encoding="utf-8",
     )
     return destination
-
-
-def _task_toml(task_id: str, family: str) -> str:
-    return (
-        "# Draft format scaffold. Not a science task.\n"
-        f'id = "{task_id}"\n'
-        f'family = "{family}"\n'
-        'difficulty = "unspecified"\n'
-        'spec_reference = "spec/TASKS.md#task-families"\n'
-        'author = "scaffold"\n'
-        'status = "draft"\n'
-        "\n"
-        "[timeouts]\n"
-        f"solve_sec = {SOLVE_SEC}\n"
-        f"test_sec = {TEST_SEC}\n"
-    )
 
 
 def _instruction(task_id: str) -> str:

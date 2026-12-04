@@ -62,10 +62,11 @@ new ADR in `docs/adr/`.
 uv run python tools/new_task.py <family>_<nnn>_<slug>
 ```
 
-The id pattern is the one in `docs/adr/0002-task-format.md`. The scaffold is a
-draft format placeholder. Replace it from `spec/` before asking for review.
-Do not invent a tolerance. `make validate` must pass: the solution's tests
-pass, and a run that does not execute the solution fails.
+The id pattern is the one in `docs/adr/0002-task-format.md`. Harbor packaging
+is `docs/adr/0004-harbor-task-package.md`. The scaffold is a draft format
+placeholder. Replace it from `spec/` before asking for review. Do not invent a
+tolerance. `make validate` must pass: the solution's reward is `1`, and a run
+that does not execute the solution scores `0`.
 
 `example_000_smoke` is the format demo. Leave its science empty.
 

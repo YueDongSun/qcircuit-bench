@@ -49,9 +49,11 @@ This section overrides any default coding habit.
 
 `docs/adr/0002-task-format.md` is the task-format decision.
 `docs/adr/0003-tooling.md` is the tooling decision.
+`docs/adr/0004-harbor-task-package.md` is the Harbor package decision.
 
 Each `tasks/<task_id>/` contains `task.toml`, `instruction.md`,
-`environment/Dockerfile`, `solution/solve.sh`, and `tests/test_outputs.py`.
+`environment/Dockerfile`, `solution/solve.sh`, `tests/test.sh`,
+`tests/Dockerfile`, and `tests/test_outputs.py`.
 Task ids match `<family>_<nnn>_<slug>` in snake_case.
 `python tools/new_task.py <task_id>` scaffolds a draft.
 `make validate` checks structure, runs the reference solution against its

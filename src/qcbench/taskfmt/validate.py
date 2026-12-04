@@ -1,8 +1,10 @@
-"""Validate Terminal-Bench-style task directories.
+"""Validate Harbor task directories.
 
-Timeouts in ``task.toml`` are seconds. A ``spec_reference`` must name a heading
-that exists. This module does not interpret that heading. See
-``docs/adr/0002-task-format.md`` and ``spec/TASKS.md``.
+Timeouts in ``task.toml`` are seconds. The verifier reward is the dimensionless
+Harbor score ``1`` or ``0``. A ``spec_reference`` must name a heading that
+exists. This module does not interpret that heading. See
+``docs/adr/0002-task-format.md``, ``docs/adr/0004-harbor-task-package.md``,
+and ``spec/TASKS.md``.
 """
 
 import os
@@ -15,6 +17,14 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from qcbench.taskfmt.errors import TaskFormatError
+from qcbench.taskfmt.harbor import (
+    REWARD_FAIL,
+    REWARD_PASS,
+    require_dockerfiles,
+    require_harbor_package,
+    require_verifier_script,
+)
 from qcbench.taskfmt.ids import TASK_ID_RE
 
 REQUIRED_PATHS = (
@@ -22,15 +32,25 @@ REQUIRED_PATHS = (
     "instruction.md",
     "environment/Dockerfile",
     "solution/solve.sh",
+    "tests/test.sh",
+    "tests/Dockerfile",
     "tests/test_outputs.py",
 )
 TASK_STATUSES = frozenset({"draft", "ready"})
+
+__all__ = [
+    "REQUIRED_PATHS",
+    "TASK_STATUSES",
+    "TaskFormatError",
+    "TaskMeta",
+    "heading_slug",
+    "load_task",
+    "repo_root_from",
+    "run_verifier",
+    "validate_task",
+    "validate_tasks",
+]
 _SPEC_REF_RE = re.compile(r"^spec/[A-Za-z0-9_./-]+\.md#[a-z0-9-]+$")
-_IMAGE_TAG_RE = re.compile(r"^FROM\s+(\S+)", re.MULTILINE)
-
-
-class TaskFormatError(Exception):
-    """A task id or task directory breaks the format contract."""
 
 
 @dataclass(frozen=True)
@@ -102,7 +122,8 @@ def load_task(task_dir: Path) -> TaskMeta:
     test_text = (task_dir / "tests" / "test_outputs.py").read_text(encoding="utf-8")
     if "def test_" not in test_text:
         raise TaskFormatError(f"{task_dir.name} tests/test_outputs.py defines no tests")
-    _require_pinned_image(task_dir)
+    require_dockerfiles(task_dir)
+    require_verifier_script(task_dir)
     meta = _parse_toml(task_dir / "task.toml")
     if task_dir.name != meta.task_id:
         raise TaskFormatError(f"directory {task_dir.name} does not match task id {meta.task_id}")
@@ -113,6 +134,19 @@ def _parse_toml(path: Path) -> TaskMeta:
     with path.open("rb") as handle:
         loaded: object = tomllib.load(handle)
     table = _as_dict(loaded, path.name)
+    metadata = _as_dict(table.get("metadata"), f"{path} metadata")
+    meta = _metadata_to_task(metadata, path)
+    require_harbor_package(
+        table,
+        task_id=meta.task_id,
+        author=meta.author,
+        solve_sec=meta.solve_sec,
+        test_sec=meta.test_sec,
+    )
+    return meta
+
+
+def _metadata_to_task(table: dict[str, object], path: Path) -> TaskMeta:
     task_id = _require_str(table, "id", label=f"{path} id")
     match = TASK_ID_RE.fullmatch(task_id)
     if match is None:
@@ -165,19 +199,6 @@ def _require_spec_anchor(spec_reference: str, *, repo_root: Path) -> None:
         raise TaskFormatError(f"{spec_reference} does not match a heading in {path_part}")
 
 
-def _require_pinned_image(task_dir: Path) -> None:
-    text = (task_dir / "environment" / "Dockerfile").read_text(encoding="utf-8")
-    match = _IMAGE_TAG_RE.search(text)
-    if match is None:
-        raise TaskFormatError(f"{task_dir.name} Dockerfile has no FROM image")
-    image = match.group(1)
-    if ":" not in image:
-        raise TaskFormatError(f"{task_dir.name} base image must include a version tag")
-    tag = image.split(":", 1)[1].split("@", 1)[0]
-    if tag in {"latest", "stable"} or re.search(r"\d", tag) is None:
-        raise TaskFormatError(f"{task_dir.name} base image tag must include a version")
-
-
 def _require_solution_passes(task_dir: Path, meta: TaskMeta) -> None:
     sandbox = _copy_task(task_dir)
     try:
@@ -188,26 +209,48 @@ def _require_solution_passes(task_dir: Path, meta: TaskMeta) -> None:
         )
         if solve.returncode != 0:
             raise TaskFormatError(f"{meta.task_id} solution failed\n{solve.stdout}\n{solve.stderr}")
-        tests = _pytest(sandbox, timeout=meta.test_sec)
-        if tests.returncode != 0:
-            raise TaskFormatError(
-                f"{meta.task_id} solution did not pass tests\n{tests.stdout}\n{tests.stderr}"
-            )
+        reward = run_verifier(sandbox, timeout=meta.test_sec)
     finally:
         shutil.rmtree(sandbox.parent)
+    if reward != REWARD_PASS:
+        raise TaskFormatError(f"{meta.task_id} solution did not pass tests; reward was {reward!r}")
 
 
 def _require_do_nothing_fails(task_dir: Path, meta: TaskMeta) -> None:
     sandbox = _copy_task(task_dir)
     try:
-        tests = _pytest(sandbox, timeout=meta.test_sec)
+        reward = run_verifier(sandbox, timeout=meta.test_sec)
     finally:
         shutil.rmtree(sandbox.parent)
-    if tests.returncode == 0:
-        raise TaskFormatError(
-            f"{meta.task_id} verifier passed without the solution; it is vacuous\n"
-            f"{tests.stdout}\n{tests.stderr}"
-        )
+    if reward == REWARD_PASS:
+        raise TaskFormatError(f"{meta.task_id} verifier passed without the solution; it is vacuous")
+    if reward != REWARD_FAIL:
+        raise TaskFormatError(f"{meta.task_id} do-nothing reward was {reward!r}")
+
+
+def run_verifier(sandbox: Path, *, timeout: int) -> str:
+    """Run ``tests/test.sh`` and return the reward text.
+
+    ``timeout`` is seconds. The reward is the dimensionless Harbor score
+    ``1`` or ``0``. See ``docs/adr/0004-harbor-task-package.md``.
+    """
+    reward_dir = sandbox / ".reward"
+    completed = _run(
+        ["bash", "tests/test.sh"],
+        cwd=sandbox,
+        timeout=timeout,
+        extra_env={
+            "QCBENCH_PYTHON": sys.executable,
+            "QCBENCH_REWARD_DIR": str(reward_dir),
+            "QCBENCH_TESTS_FILE": str(sandbox / "tests" / "test_outputs.py"),
+        },
+    )
+    if completed.returncode != 0:
+        raise TaskFormatError(f"verifier script failed\n{completed.stdout}\n{completed.stderr}")
+    reward_path = reward_dir / "reward.txt"
+    if not reward_path.is_file():
+        raise TaskFormatError("verifier script did not write reward.txt")
+    return reward_path.read_text(encoding="utf-8").strip()
 
 
 def _copy_task(task_dir: Path) -> Path:
@@ -216,34 +259,23 @@ def _copy_task(task_dir: Path) -> Path:
     shutil.copytree(
         task_dir,
         destination,
-        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "output"),
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".reward", "output"),
     )
     return destination
 
 
-def _pytest(sandbox: Path, *, timeout: int) -> subprocess.CompletedProcess[str]:
-    return _run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "tests/test_outputs.py",
-            "--strict-markers",
-            "--rootdir",
-            str(sandbox),
-            "-p",
-            "no:cacheprovider",
-            "-q",
-        ],
-        cwd=sandbox,
-        timeout=timeout,
-    )
-
-
-def _run(command: list[str], *, cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: list[str],
+    *,
+    cwd: Path,
+    timeout: int,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env.pop("PYTEST_CURRENT_TEST", None)
     env["PYTHONHASHSEED"] = "0"
+    if extra_env is not None:
+        env.update(extra_env)
     try:
         return subprocess.run(
             command,
